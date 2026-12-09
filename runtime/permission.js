@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // cc-bot 权限判定（lark / slack 通用）
 //
-// 把 SKILL.md §权限矩阵 + §角色判定从 prose 移到代码，每条群消息派工前调一次，
+// 把 SKILL.md §角色与权限（角色判定 + 权限判定）从 prose 移到代码，每条群消息派工前调一次，
 // LLM 不再读权限表 prose。
 //
 // 接口：
@@ -18,8 +18,14 @@
 //   bot_switch                                                  → group-rejected
 //
 // project-level 自定义 intent（profile.intents.<key>）的 level：
-//   profile.intent_permissions[key] 显式声明（'public' / 'admin' / 'admin-confirm'）→ 用它
-//   未声明 → 默认 'public'
+//   profile.intent_permissions[key] 显式声明（'public' / 'admin' / 'admin-confirm' / 'group-rejected'）→ 用它
+//     （字符串先 trim + 小写再校验，'Admin' / 'admin ' 等同 'admin'）
+//   声明了但值无效（拼写错 / 非字符串）→ fail-closed 按 'admin'，reason 里注明该 key 的值无效
+//   未声明 → 默认 'public'（名字高危 → 'admin'）
+//
+// 角色：members.admin_open_ids 必须是数组，sender 必须是非空字符串且与某个非空字符串项完全相等才是 admin；
+//   列表误配成单个字符串 → 当单条（精确相等，不做子串匹配；老 profile 这样写的照常生效）；
+//   其余形状（对象 / 数字）视同空列表 → 全员 member，不抛错。
 //
 // decision 含义：
 //   allow            → 直接执行
@@ -56,25 +62,48 @@ function isHighRiskName(intentKey) {
   return HIGH_RISK_NAME_PATTERNS.some(re => re.test(intentKey))
 }
 
-function levelFor(intentKey, profile) {
-  if (BUILTIN_LEVELS[intentKey]) return BUILTIN_LEVELS[intentKey]
-  const perm = profile && profile.intent_permissions && profile.intent_permissions[intentKey]
-  if (perm && VALID_LEVELS.has(perm)) return perm
+// → { level, invalid }；invalid=true 表示 intent_permissions[key] 声明了但值无效（已 fail-closed 成 admin）
+function resolveLevel(intentKey, profile) {
+  if (BUILTIN_LEVELS[intentKey]) return { level: BUILTIN_LEVELS[intentKey], invalid: false }
+  const raw = profile && profile.intent_permissions && profile.intent_permissions[intentKey]
+  if (raw !== undefined && raw !== null) {
+    const perm = typeof raw === 'string' ? raw.trim().toLowerCase() : raw
+    if (VALID_LEVELS.has(perm)) return { level: perm, invalid: false }
+    // 声明了但值无效（拼写错 / 非字符串）→ fail-closed 按 admin，不能静默落 public
+    return { level: 'admin', invalid: true }
+  }
   // 未显式声明 + 名字高危 → 默认 admin（安全兜底）
-  if (isHighRiskName(intentKey)) return 'admin'
-  return 'public'
+  if (isHighRiskName(intentKey)) return { level: 'admin', invalid: false }
+  return { level: 'public', invalid: false }
+}
+
+function levelFor(intentKey, profile) {
+  return resolveLevel(intentKey, profile).level
+}
+
+// 形状守卫：数组照用；单个字符串当单条（兼容误配的老 profile）；其余 → 空。只留非空字符串项。
+// 不 trim 列表项 —— sender 必须与列表项完全相等。
+function adminList(profile) {
+  const list = profile && profile.members && profile.members.admin_open_ids
+  const arr = Array.isArray(list) ? list : (typeof list === 'string' ? [list] : [])
+  return arr.filter(x => typeof x === 'string' && x.trim())
 }
 
 function roleFor(senderOpenId, profile) {
-  const admins = (profile && profile.members && profile.members.admin_open_ids) || []
-  return admins.includes(senderOpenId) ? 'admin' : 'member'
+  if (typeof senderOpenId !== 'string' || !senderOpenId) return 'member'
+  return adminList(profile).includes(senderOpenId) ? 'admin' : 'member'
 }
 
 function check({ senderOpenId, intentKey, profile }) {
-  if (!profile) throw new Error('permission.check: profile required')
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
+    throw new Error('permission.check: profile required')
+  }
   if (!intentKey) throw new Error('permission.check: intentKey required')
   const role = roleFor(senderOpenId, profile)
-  const level = levelFor(intentKey, profile)
+  const { level, invalid } = resolveLevel(intentKey, profile)
+  const invalidNote = invalid
+    ? `（intent_permissions.${intentKey} 的值无效，已按 admin 级处理；有效值：${[...VALID_LEVELS].join(' / ')}）`
+    : ''
 
   // group-rejected：bot_switch 等，群里发一律拒
   if (level === 'group-rejected') {
@@ -95,13 +124,13 @@ function check({ senderOpenId, intentKey, profile }) {
     return {
       decision: 'reject',
       role, level,
-      reason: '该操作需要管理员授权',
+      reason: '该操作需要管理员授权' + invalidNote,
     }
   }
 
   // admin + admin-auto → 直接执行，不写 pending_confirm
   if (level === 'admin') {
-    return { decision: 'allow', role, level, reason: 'admin auto-approved' }
+    return { decision: 'allow', role, level, reason: 'admin auto-approved' + invalidNote }
   }
 
   // admin + admin-confirm → 仍需口头确认一次
