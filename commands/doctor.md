@@ -52,7 +52,7 @@ Execute checks in parallel where possible. Collect results, then print one unifi
 - `state.json` exists? ✗ if missing → `/cc-bot:setup` 或手工创建
 - Read `state.json.monitor_task_id`:
   - null / empty → ℹ bot 当前未启动
-  - 非空 → `TaskGet(id)` → status `running` ✓ / `failed` / `completed` ⚠ 提示跑 `/cc-bot:start` 或见 SKILL §Monitor 异常重启
+  - 非空 → `TaskGet(id)` → status `running` ✓ / `failed` / `completed` ⚠ 提示跑 `/cc-bot:start` 或见 SKILL §Monitor 异常重启（步骤在 `skills/lark-bot/references/troubleshooting.md`）
 - `poll.pid` exists?
   - 不存在 → ✓（未在跑，正常态）
   - 存在 → 读出 pid，用 `tasklist //FI "pid eq <pid>"` (Windows) 或 `ps -p <pid>` (unix) 验证

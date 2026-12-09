@@ -442,7 +442,7 @@ Steps 1-5 可以并行执行（读 template + 3 次 Write + 1 次 mkdir），提
           }]
         })
         ```
-        用户选「跳过」则不改 settings.json，后续 HUD 意图按 SKILL §HUD 不可用处理。
+        用户选「跳过」则不改 settings.json，后续 HUD 意图按 SKILL §HUD 不可用时的处理。
 
    d. 写入 settings.json（合并式，不丢其他字段）：
       ```json

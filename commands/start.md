@@ -3,7 +3,7 @@ name: start
 description: Start cc-bot — launch Monitor, send online notification to the IM chat
 ---
 
-Execute the **cc-bot startup flow** defined in the `lark-bot` skill (§启动流程). Target: ≤ 5s from indent to chat notification.
+Execute the **cc-bot startup flow**. This file is the single source of truth for the startup steps — the `lark-bot` skill's §启动流程 only points here (its §异常路径 covers how to react to poll.js notifications after start). Target: ≤ 5s from indent to chat notification.
 
 **核心做法：一次响应里并行发起几乎所有动作**（依赖链只有一条：Monitor 返回 task_id 后才能回写 state.json 的 monitor_task_id）。
 
@@ -96,7 +96,7 @@ node ${CLAUDE_PLUGIN_ROOT}/runtime/bot-switch-detect.js gate --project <project.
 
 3. **收尾 — 按 `polling_mode` 分流**：
    - **`monitor`**：Monitor 返回 task_id 后 Edit state.json 回写 `monitor_task_id=<task_id>`。
-   - **`self-poll`**：`monitor_task_id` 保持 null；上线通知发出、state 写好后，调用 `loop` skill 启动消息回路 —— **固定间隔** `/loop <profile.self_poll_interval（缺省 3m）> /cc-bot:poll-once`（固定间隔底层会建一个 **cron 周期任务**，由系统驱动，不依赖主会话维持循环，对弱端点最稳）。loop 每轮跑 `/cc-bot:poll-once`（内部 `poll.js --once` 拉新消息 → 回群 → 推进 state）。**记住 /loop 返回的 cron task id**（`/cc-bot:stop` 要用它 `CronDelete` 停轮询）。详见 SKILL §self-poll 模式。
+   - **`self-poll`**：`monitor_task_id` 保持 null；上线通知发出、state 写好后，调用 `loop` skill 启动消息回路 —— **固定间隔** `/loop <profile.self_poll_interval（缺省 3m）> /cc-bot:poll-once`（固定间隔底层会建一个 **cron 周期任务**，由系统驱动，不依赖主会话维持循环，对弱端点最稳）。loop 每轮跑 `/cc-bot:poll-once`（内部 `poll.js --once` 拉新消息 → 回群 → 推进 state）。**记住 /loop 返回的 cron task id**（`/cc-bot:stop` 要用它 `CronDelete` 停轮询）。详见 SKILL §self-poll 模式（细节在 `skills/lark-bot/references/architecture.md`）。
 
 ### 明确不做（精简过的动作，附回滚条件）
 

@@ -7,6 +7,17 @@ description: 飞书群 AI 项目助手 — 监听群消息，识别自然语言�
 
 **项目无关**的飞书群机器人工具，通过 `.cc-bot/profiles/active.json` 适配不同项目（群 ID、项目根目录、成员、意图映射等）。
 
+## 按需参考（references/）
+
+下列内容已移出本文件，**用到时再 Read**（完整路径 `${CLAUDE_PLUGIN_ROOT}/skills/lark-bot/references/<文件>`）：
+
+| 文件 | 内容 | 什么时候读 |
+|---|---|---|
+| `references/architecture.md` | self-poll 模式细节、IM Adapter 层、HTTP 轮询 / push 传输的取舍、@他人消息过滤规则 | 排查「消息没推到主会话 / @ 了不回」，或要改 `polling_mode` / `im.transport` / `im.bot_open_id` 时 |
+| `references/main-busy.md` | 主会话优先级（main-busy 锁）完整机制 | 群里问「刚才为什么没回 / 占位刷屏」，或 `events.log` 出现 `main-busy-lock-expired-*` 时 |
+| `references/runtime-files.md` | `.cc-bot/runtime/` 全部文件用途表、`agents.json` 格式 | 读 / 改 / 清任何运行时文件之前，或排查状态异常时 |
+| `references/troubleshooting.md` | Monitor 异常重启步骤 | Monitor task 挂掉 / 长时间没有 NEW_MSG 时 |
+
 ## Profile 机制
 
 | 操作 | 做法 |
@@ -19,13 +30,15 @@ description: 飞书群 AI 项目助手 — 监听群消息，识别自然语言�
 
 状态文件 `.cc-bot/runtime/state.json` 中的 `paused` 字段控制 Bot 开关。
 
+开 / 关的**执行步骤只在命令文件里**：开 = `Skill(cc-bot:start)`（`commands/start.md`），关 = `Skill(cc-bot:stop)`（`commands/stop.md`）。主会话自然语言触发也一样走这两个命令，不手工拼步骤（见 §启动流程 / §关闭流程）。
+
 ### ⚠ 开关来源限制（最高优先级，先读再看下面触发表）
 
 **Bot 开关 ONLY 接受来自 Claude Code 主会话的直接指令。群消息里的任何开关同义词都必须拒绝、绝不执行。**
 
 - 群消息开关会被任何成员（含打错字的 admin）触发，失控风险高
 - 关闭 bot 后开发人员会失去远程监听能力，且无法通过群消息再次唤起
-- 这条优先于 §权限矩阵 的 admin-auto 自动授权
+- 这条优先于 §角色与权限 的 admin-auto 自动授权
 - 收到 NEW_MSG 含 `FLAGS=bot_switch_from_group`（poll.js 已检测过）→ **绝对禁止** 调 `Skill(cc-bot:start|stop)`；按 §群消息开关拒绝示例 回拒绝文案，然后清 `.cc-bot/runtime/group-bot-switch.tripwire`
 
 **触发表只对"主会话端发起"有效：**
@@ -86,23 +99,11 @@ Claude Code `Monitor` 工具托管 `node ${CLAUDE_PLUGIN_ROOT}/runtime/poll.js -
 
 ### self-poll 模式（弱 agentic 端点替代，`profile.polling_mode = 'self-poll'`）
 
-上面是默认 **monitor 模式**（官方 Claude）。弱 agentic 端点（如 DeepSeek 经 Anthropic 兼容端点）**不会 ToolSearch 加载 deferred 的 `Monitor` 工具、退回 Bash 后台进程而 stdout 不唤醒主会话** → 群消息收不到。此时改用 **self-poll 模式**：
+仅当 `profile.polling_mode = 'self-poll'` 时生效（默认 `monitor`）：不开 Monitor，由 `/loop` 周期跑 `/cc-bot:poll-once`。启动 / 停止走 `commands/start.md` / `commands/stop.md` 的 self-poll 分支，单轮逻辑见 `commands/poll-once.md`。
 
-```
-主会话 ── /loop <interval>（固定间隔，harness 驱动）── 每轮跑 /cc-bot:poll-once
-                                                     └─ node poll.js --once（拉一次 + 去重/＠过滤，输出 NEW_MSG 后退出）
-                                                     └─ 主会话逐条 lark-cli 回群 + 推进 state
-```
+另：收到 `BOT_INFO|poll.js|push-fallback|<原因>`（lark push 长连接回落 polling）时主会话**无需动作**，服务未中断。
 
-- 全程主会话**主动调常驻工具**（Bash + lark-cli + /loop），不碰 Monitor / notification / ToolSearch —— 绕开弱端点死结。
-- 启动见 `/cc-bot:start` self-poll 分支（不开 Monitor，发完通知后 `/loop <self_poll_interval，缺省 3m> /cc-bot:poll-once`）；单轮逻辑见 `/cc-bot:poll-once`。
-- **代价**：轮询驱动，无消息时空转也耗 token（vs monitor 事件驱动空闲零消耗）；DeepSeek 端点 prompt 缓存失效（`cache_control` ignored），每轮全量 input。间隔越大越省，项目助手 3~5m 延迟可接受。
-- 停止：`/cc-bot:stop` —— `CronDelete` 掉 /loop 建的 cron 任务（id 在 start 那轮 /loop 的输出里，拿不到就 `CronList` 找命令含 `/cc-bot:poll-once` 的）+ `paused=true` 双保险（poll-once 读到 paused 立即返回不处理）。
-- 详见 memory `reference_deepseek_agentic_incompatible`。**默认 monitor，仅显式配 self-poll 才走这套。**
-
-**IM Adapter 层**：`adapters/base.js` 定义接口（`listRecentMessages` / `sendText` / `sendImage` / `downloadResource` / `getUser` / `addReaction`，push 模式再加 `startListening` / `stopListening`），已有 `adapters/lark.js`（飞书，包 `lark-cli`）和 `adapters/slack.js`（Socket Mode）；`adapters/factory.js` 按 `profile.im.type` 实例化，poll.js 与 permission-bridge 共用。加企业微信 / 钉钉等只需新增 adapter 文件 + factory 分支 + profile 里改 `im.type`。
-
-**为什么默认 HTTP 短连接**：WebSocket 长连接在 Clash/Verge 等 vpn 代理下曾被静默断流，`LARK_CLI_NO_PROXY=1` 对 WS 客户端无效；HTTP 短连接走代理稳定。v0.1.49+ `im.transport='push'` 可 opt-in 事件长连接（不计飞书配额、实时），poll.js 配 `push_reconcile_interval_ms`（默认 5min）校对轮询兜住该坑；长连接起不来 / 不可恢复自动回落 polling 并打 `BOT_INFO|poll.js|push-fallback|<原因>`，主会话看到此行**无需动作**（服务未中断），doctor §3.6 可查原因。一个 bot app 全局只能一条事件总线，多机共用 app 时只能一台开 push。
+适用场景、代价、IM Adapter 层、为什么默认 HTTP 短连接 / push 传输说明：见 `references/architecture.md`。
 
 ### poll.js 三层防御（禁止删除）
 
@@ -114,56 +115,11 @@ Claude Code `Monitor` 工具托管 `node ${CLAUDE_PLUGIN_ROOT}/runtime/poll.js -
 
 ### @他人消息过滤（v0.1.10+）
 
-群里有多人时，成员间 @ 来 @ 去与 bot 无关，不应打扰主会话。poll.js 在 emit 前判定：
-
-| 消息 mentions 字段 | profile.im.bot_open_id 配了 | 行为 |
-|---|---|---|
-| 空 / 不存在 | — | 正常 emit |
-| 非空，含 bot_open_id | ✅ | 正常 emit（@ bot 自己） |
-| 非空，不含 bot_open_id | ✅ | skip emit + append emitted（@ 他人） |
-| 非空 | ❌ 未配 | **保守模式**：一律 skip + append emitted（含 @ bot 也忽略） |
-
-**保守模式**：未配 `im.bot_open_id` 时，群里任何 @ 一律不响应。这符合"@他人不搭理"的纯降噪诉求；副作用是 @ bot 也会被忽略，用户用自然语言无 @ 即可触发 bot。
-
-**精准模式**：在 `.cc-bot/profiles/active.json` 的 `im.bot_open_id` 填 bot 应用的 open_id（`ou_xxx` 形式）。拿法：让群里任意成员发一条 `@<bot 名> hi`，`lark-cli im +chat-messages-list --as bot --chat-id <chat_id> --page-size 5 --sort desc` 取那条的 `mentions[]` 里 key 为 bot 名的 `id.open_id`（bot 自己发的消息 `sender.id` 是 `cli_` 应用 id，**反查不到** ou_）。
-
-被过滤的消息直接进 `poll.emitted` 视为已处理，不会跨 tick 重判。
+poll.js 在 emit 前已过滤「@他人」的消息，主会话收不到、无需处理。未配 `im.bot_open_id` 时是保守模式：**@ bot 的消息也会被忽略**（不带 @ 的自然语言照常触发）。群里有人问「@ 你怎么不回」→ 按 `references/architecture.md` 的判定表与 `bot_open_id` 拿法处理。
 
 ### 启动流程（为低延迟设计：单批次并行 + 跳过冗余检查）
 
-收到启动指令（slash `/cc-bot:start` 或主会话自然语言「开bot」等）时，目标是**从指令到群收到上线通知 ≤ 5s**。方法是把几乎所有动作塞进**一个响应里并行发起**。
-
-#### 依赖图
-
-```
-Read profile  ──┐
-                ├→ 并行批次 ①（无相互依赖）：
-                │   - Edit state.json paused=false, monitor_task_id=null
-                │   - mkdir -p <bot_temp_abs>
-                │   - Read .cc-bot/runtime/hud-stdin.json （拼模型/上下文行；缺失就跳）
-                │   - Monitor(command=node ... poll.js --project ...)
-                │   - Bash: lark-cli im +messages-send 发上线通知
-                ▼
-               Monitor 回 task_id → 单独一步：
-                  - Edit state.json monitor_task_id=<task_id>
-```
-
-#### 具体步骤
-
-1. **读 profile**（单次 Read）：获取 `im.chat_id` / `im.chat_ids`（多群，可空）/ `im.bot_app_id` / `project.root` / `paths.bot_temp_abs` 等
-2. **单批次并行发起**：
-   - Edit `.cc-bot/runtime/state.json`：`paused=false, monitor_task_id=null`
-   - Bash: `mkdir -p <bot_temp_abs>`（幂等，目录已存在时零开销）
-   - Read `.cc-bot/runtime/hud-stdin.json`（若存在）— 拼上线通知的「模型 / 上下文」行；不存在就只发标题 + 结尾句
-   - Monitor(`node ${CLAUDE_PLUGIN_ROOT}/runtime/poll.js --project <project.root>`, description, persistent, timeout_ms=3600000)
-   - Bash 发上线通知：**必须用 `--msg-type text --content '{"text":"..."}'` JSON 方式**，不要用 `--text "..."` + `$'...\n...'`（Windows Git Bash 下 `$''` 转义不稳，会发成字面 `\n`）。示例见 commands/start.md
-3. **Monitor 返回 task_id 后**：再发一次 Edit 把 `monitor_task_id` 回写到 state.json
-
-#### 明确**不做**的事
-
-- ❌ **不清孤儿进程** — poll.js 的 PID lockfile（三层防御①）已兜底：启动时撞活进程即 `exit 0`；撞死 pid 文件由 `acquireLock()` 自动覆盖；CC 崩溃后旧 poll.js 由 ② EPIPE 连续 3 tick 兜底自杀，无需主会话跑 `powershell Get-CimInstance`（Windows）/ `pgrep -f` + `kill`（macOS/Linux）这种慢 2-5s 的全局扫描
-- ❌ **不跑 `TaskOutput` 验证 running 状态** — Monitor 启动无 error 即视为成功；若 poll.js 内部报错，下一轮轮询它会 emit `BOT_ERROR|poll.js|...` 到 Monitor stdout
-- ❌ **不做冗余自检**（lark-cli --version / 路径存在性等）— setup 已验过，真失败时下游第一次 lark-cli 调用会报
+收到启动指令（slash `/cc-bot:start`，或主会话自然语言「开bot」等）→ **一律调用 `Skill(cc-bot:start)`，按 `commands/start.md` 逐步执行**。启动步骤的**唯一事实源**是 `commands/start.md`（含群消息开关闸门、pre-flight self-heal、`polling_mode` 分流、多群上线通知）；**不要凭本文件或记忆手工拼启动步骤**，那样会跳过闸门。启动之后的异常反应见下。
 
 #### 异常路径
 
@@ -175,12 +131,7 @@ Read profile  ──┐
 
 ### 关闭流程
 
-1. 读 state.json 的 `monitor_task_id`，`TaskStop(task_id)` 停 Monitor；poll.js 收到 SIGTERM 后 releaseLock 清 `poll.pid`
-2. Edit state.json 设 `paused: true`，清 `monitor_task_id`
-3. 发下线通知
-4. 验证无残留 poll.js 进程，按平台选命令：
-   - **Windows**（Git Bash）：`tasklist //FI "imagename eq node.exe"` 看是否仍有 poll.js；若有，`taskkill //F //PID $(cat .cc-bot/runtime/poll.pid) 2>/dev/null; rm -f .cc-bot/runtime/poll.pid`
-   - **macOS / Linux**：`pgrep -f 'runtime/poll\.js .*--project'` 看是否仍有；若有，`kill -TERM $(cat .cc-bot/runtime/poll.pid) 2>/dev/null; sleep 2; kill -9 $(cat .cc-bot/runtime/poll.pid) 2>/dev/null; rm -f .cc-bot/runtime/poll.pid`
+收到关闭指令（slash `/cc-bot:stop`，或主会话自然语言「关bot」等）→ **一律调用 `Skill(cc-bot:stop)`，按 `commands/stop.md` 逐步执行**。关闭步骤的**唯一事实源**是 `commands/stop.md`（含群消息开关闸门、self-poll 的 `CronDelete`、按 `--project` 精确匹配的残留 poll.js 清理）；**不要手工拼关闭步骤**。
 
 ### 开关通知
 
@@ -222,25 +173,9 @@ Context · {bar} X%
 
 ## 运行时文件
 
-| 文件 | 用途 |
-|------|------|
-| `.cc-bot/profiles/active.json` | 当前激活的项目配置（启动时必读） |
-| `.cc-bot/runtime/state.json` | 运行时状态（paused / last_processed_time / pending_confirm / monitor_task_id） |
-| `.cc-bot/runtime/poll.pid` | poll.js 单例锁 pid 文件（启动时写入，退出时清理） |
-| `.cc-bot/runtime/poll.emitted` | 已推送 message_id 去重表（最近 200 条） |
-| `.cc-bot/runtime/hud-stdin.json` | HUD 数据（**cc-bot 的 statusline shim** `runtime/statusline.js` 每次状态栏刷新落盘，setup Stage E step 7 注册；cc-hud 只是渲染器） |
-| `.cc-bot/runtime/agents.json` | 多 agent 调度 registry（running / queue / version；缺失自动建空态，**重启不自动清**，详见 §消息调度） |
-| `.cc-bot/runtime/main-busy.lock` | 主会话忙碌锁（CC UserPromptSubmit 写 / Stop 删；poll.js 读；10min 过期自动清，详见 §主会话优先级） |
-| `.cc-bot/runtime/main-busy-notified.flag` | 群占位消息全局节流时间戳（v0.1.16+：mtimeMs = 上次发占位时刻；与 lock 生命周期解耦，unlock 不再清；详见 §主会话优先级 占位策略） |
-| `.cc-bot/runtime/poll.busy-held` | busy 期间 hold 的 msg id（v0.1.20+，issue #9 修复）：JSON `{id: {ts}}`；主窗口忙时新消息进此表不 emit，下一 tick 绕过 lastTime 过滤直到 emit 成功；10min TTL 兜底清理 |
-| `.cc-bot/runtime/quota-notified.json` | 额度预警去重表（v0.1.47+）：`{five_hour:{resets_at, sent[], pending_recovered}}`，`resets_at` 当窗口键，窗口一滚自动清零 |
-| `.cc-bot/runtime/poll.cursors.json` | 多群每群游标（v0.1.51+，仅 `im.chat_ids` 非空时存在）：`{chatId: epochMs}`，poll.js emit 时推进；新群以全局 `last_processed_time` 起步 |
-| `.cc-bot/runtime/poll.reacted` | busy 期间已打过 reaction 的 msg id（v0.1.21+，防重打） |
-| `.cc-bot/runtime/permission-bridge.json` | 权限桥待决 / 近期去重表（v0.1.49+）：`{pending:[{id,deadline,tool}], recent:[]}`；poll.js 据 pending 跳过管理员的授权回复 |
-| `.cc-bot/runtime/group-bot-switch.tripwire` | 群消息触发开关词的闸门记录（issue #18）；start / stop 预检读到 60s 内的记录即拒绝 |
-| `.cc-bot/runtime/last-startup-error.json` | poll.js 上次启动失败记录（撞活 pid）；成功取锁即清 |
-| `.cc-bot/runtime/stream-<msg_id>.json` / `todo-bridge-<id>.json` | 流式卡片 / todo 镜像的任务级状态文件；任务结束不自动删（体积小，可定期清） |
-| `.cc-bot/runtime/events.log` | 诊断日志（polling 架构下常规不写；写入场景：`BOT_ERROR` / `BOT_WARN` / `BOT_INFO` 级事件 —— stdout 不可写退出、锁过期清理、额度预警、假死告警、push 回落 / 断流、超时 sweep、权限桥审计、多群某群拉取失败、未捕获异常；`im.debug=true` 再加每 tick `BOT_DEBUG`） |
+主会话运行时**直接写**的只有 `.cc-bot/runtime/state.json`（`paused` / `last_processed_time` / `pending_confirm` / `monitor_task_id`）；`hud-stdin.json` / `events.log` 只读。`agents.json` 只经 `dispatch.js` 改；`poll.emitted` **绝不手动清空**；`group-bot-switch.tripwire` 只在拒绝群消息开关后删（见 §群消息开关拒绝示例）。其余文件由 poll.js / hook 脚本自己维护。
+
+全部文件的用途表：见 `references/runtime-files.md`。
 
 ## 角色与权限
 
@@ -259,7 +194,7 @@ node ${CLAUDE_PLUGIN_ROOT}/runtime/permission.js check \
 - `allow` → 直接派工
 - `confirm-needed` → 写 `pending_confirm`（15min 超时），回群让用户答 `Y/确认`
 - `reject` → 回 `reason`（如"该操作需管理员授权"）
-- `group-rejected` → bot 开关等敏感指令一律拒（详见 §开关指令的来源限制）
+- `group-rejected` → bot 开关等敏感指令一律拒（详见 §开关来源限制）
 
 intent → level 映射规则（代码内置 + profile 可覆盖）：
 
@@ -383,19 +318,17 @@ LLM 职责收窄到「判语义匹配哪个 key」；占位符替换 / hint 摘�
 
 0. **fetch 核对**（见上，最高优先级 2）
 1. **解析**：从 `|` 分隔字符串提取字段
-2. **角色判定**：sender open_id ∈ `profile.members.admin_open_ids` → admin，否则 → member（白名单单源，无 cache）
+2. **角色与权限**：不手工判角色。step 5 得到 intent key 之后、step 6 分派之前，调一次 `permission.js check`（命令与返回见 §角色与权限），按 `decision` 走：`allow` → 继续 step 6；`confirm-needed` → 写 `pending_confirm`（15 min 超时），回群让用户答 `Y/确认`，本条先不执行；`reject` → 回 `reason`，不执行；`group-rejected` → 按 §开关来源限制 拒绝，不执行。后三种回群后直接到 step 8 推进 state
 3. **待确认检查**：读 state.json 的 `pending_confirm`（未超时）：
    - "Y"/"y"/"是"/"确认" → 执行
    - 其他 → 取消
-   - admin 永久授权直接跳过 `pending_confirm`
+   - `pending_confirm` 只由 step 2 的 `confirm-needed` 写入；`allow` 不经过它，直接执行
 4. **图片预处理**（content 含 `[Image: img_xxx]`）：逐个下载 + Read
 5. **意图识别**：通用意图按 §意图路由，项目特定查 profile.intents
-6. **分派决策**（见 §消息调度）：inline 自己回 / 派 subagent `run_in_background=true` / 入队。inline 继续走 step 7；subagent 和入队走 §消息调度 §派单动作 §入队动作，本流程到此结束（state 推进在那边单独处理）
-7. **inline 执行**：
-   - admin 触发危险操作 → 直接执行，不写 `pending_confirm`
-   - member 触发"仅管理员"操作 → 拒绝
-   - 其他危险操作的非 admin → 写 `pending_confirm`（15 min 超时）
-   - lark：`lark-cli im +messages-reply --as bot --message-id <msg_id>` 回复（依赖 reply 引用上下文，正文不具名 — 见 §角色与权限 §群里称呼）；slack：`node ${CLAUDE_PLUGIN_ROOT}/runtime/slack-send.js send-text --project <root> --text "..."`，**多群时加 `--channel <该条 NEW_MSG 的 CHAT>`**（不带就发到主群）
+6. **分派决策**（见 §消息调度）：inline 自己回 / 派 subagent `run_in_background=true` / 入队。inline 继续走 step 7；subagent 和入队走 §派单决策 的 step 4（`queue` 分支）/ step 5（派单动作），本流程到此结束（state 推进在那边单独处理）
+7. **inline 执行**（仅当 step 2 返回 `allow`，或 step 3 确认通过）：
+   - 这里不再另判角色或"危险操作"，也不写 `pending_confirm` —— 权限结论只认 step 2 的 `decision`
+   - lark：`lark-cli im +messages-reply --as bot --message-id <msg_id>` 回复（依赖 reply 引用上下文，正文不具名 — 见 §角色与权限 的「群里称呼」）；slack：`node ${CLAUDE_PLUGIN_ROOT}/runtime/slack-send.js send-text --project <root> --text "..."`，**多群时加 `--channel <该条 NEW_MSG 的 CHAT>`**（不带就发到主群）
 8. **推进 state.json**：Edit `last_processed_time = time`（`time` = NEW_MSG 第 5 段的 `createTimeMs` 毫秒戳，见 §最高优先级规则 1 格式规范；多群模式下 poll.js 另有每群游标 `poll.cursors.json` 自动推进，本步照旧做即可）
 
 ### Bug 报告处理节奏（多 bug 密集会话）
@@ -414,10 +347,6 @@ LLM 职责收窄到「判语义匹配哪个 key」；占位符替换 / hint 摘�
 > "方便补充一下 ①哪个页面 ②操作步骤（如何触发） ③截图 吗？这样能更快定位。"
 
 拿到三要素再走修复流程。依然歧义时继续追问具体字段，不要盲猜。
-
-### 多条消息积压处理（防漏规则）
-
-一次轮次收到多条 NEW_MSG（堆积）时：按 §最高优先级规则 1/2 逐条处理 + 逐条推进 state，**按 create_time 升序回复**（不按 Monitor 到达顺序）。
 
 ### ACK 消息立刻响应（ack_msg_action）
 
@@ -461,48 +390,15 @@ polling 架构下，Monitor 工具托管的 `poll.js` 是主回路，每 60s（�
 
 ### agents.json 格式
 
-```json
-{
-  "version": 7,
-  "slots_max": 3,
-  "running": [
-    {
-      "id": "agent_<msg_id>",
-      "msg_id": "om_xxx",
-      "user_name": "A",
-      "user_open_id": "ou_xxx",
-      "intent": "fix_login_bug",
-      "tags": ["write:src/auth", "net:push"],
-      "started_at": "2026-04-22T10:00:00Z",
-      "started_at_ms": 1776852000000,
-      "subagent_count": 1
-    }
-  ],
-  "queue": [
-    {
-      "msg_id": "om_yyy",
-      "user_name": "B",
-      "user_open_id": "ou_yyy",
-      "intent": "refactor_auth",
-      "tags": ["write:src/auth"],
-      "queued_at": "2026-04-22T10:01:00Z",
-      "reason": "conflict:write:src/auth"
-    }
-  ]
-}
-```
+`agents.json` 的读写由 `runtime/dispatch.js` 接管，主会话不直接 Edit（`version` 是 CAS 计数，别手改），缺失自动建空态。**重启 bot 不会自动清 registry**：上一会话残留的 `running` 会继续占 slot / 触发同 user 串行；确认没有 worker 在跑时，`node ${CLAUDE_PLUGIN_ROOT}/runtime/dispatch.js ls --project <root>` 看一眼后 `rm .cc-bot/runtime/agents.json` 即可。
 
-文件读写由 `runtime/dispatch.js` 接管（v0.1.25+，主会话不直接 Edit；`version` 字段是 CAS 计数，别手改），缺失自动建空态。**重启 bot 不会自动清 registry**：上一会话残留的 `running` 会继续占 slot / 触发同 user 串行，`/cc-bot:doctor` §3 会提示；确认没有 worker 在跑时 `node dispatch.js ls --project <root>` 看一眼后 `rm .cc-bot/runtime/agents.json` 即可（下次自动建空态）。
-
-**字段格式规范**：
-- `started_at` / `queued_at`：**ISO 8601 字符串**（人类可读 debug 用）；`started_at_ms` 是毫秒戳，超时判定由 poll.js 每 tick 调 `dispatch.js sweep` 按它 + `profile.dispatch.max_turn_time_mins`（默认 0 = 不启用）自动做，主会话不自己算
-- `state.json.last_processed_time`：**毫秒时间戳**（见 §最高优先级规则 1）——两者格式故意不同，不要混用
+JSON 示例与字段格式规范：见 `references/runtime-files.md`。
 
 ### 分派决策表
 
 | 消息类型 | 处理 | 占 slot |
 |---|---|---|
-| 控制类（群里发"开/关 bot"）| 拒绝（§开关指令的来源限制）| 否 |
+| 控制类（群里发"开/关 bot"）| 拒绝（§开关来源限制）| 否 |
 | 查询 / 闲聊 / 状态 / 单文件小改动（typo / 1-3 行 Edit）| 主会话 inline 直接回 | 否 |
 | 跨文件改动 / build-test 循环 / 部署 / 发码 / 大搜索 | 派 subagent `run_in_background=true` | 是 |
 
@@ -567,56 +463,14 @@ fan-out 任务（`subagent_count > 1`）：等**所有**子 agent 完成再调 c
 - 队列 10 上限（QUEUE_LIMIT，dispatch.js 常量）：register 返回 `action:'reject', reason:'queue_full'` 时回"任务队列已满，稍后再试"
 - 单任务预计 > 30min（大型部署）先警告用户确认再派；卡死回收靠 `profile.dispatch.max_turn_time_mins`（默认 0 = 不启用；设了之后 poll.js 每 tick `dispatch.js sweep` 把超时 running 的卡片收口为「任务超时」并释放 slot，不杀 worker 进程）
 
-### 与 §Agent 优先策略 的关系
-
-两个不同维度，不混：
-
-- §Agent 优先策略（§运行时节奏内）：**主会话内部省 token**派 Agent（跨目录 Grep 派 Explore），**不占 slot**、不登记 registry、生命周期在一次响应内
-- §消息调度（本节）：**群消息任务级**派单，**占 slot**、登记 registry、跨响应存在（`run_in_background`）
-
-同一次响应里两者可并存：inline 处理时内部可以再派 Agent 读文件。
-
 ### 主会话优先级（v0.1.6+）
 
-**目标**：CC 主窗口的对话任务不被群消息打断。90% 场景是群里单用户对话，slot 级并发实际走不满，但"主窗口正在改代码，群里发消息立刻插队打断"是真实痛点。
+主窗口有对话在跑时（`.cc-bot/runtime/main-busy.lock` 存在），poll.js 自动让路并在群里发占位，**主会话不需要配合做任何事**。只需记住两种模式的区别：
 
-**"主窗口对话"的精确定义**：
-- 概念上指**开发人员在 CC 主窗口主动键入**的 prompt（人类对话）
-- 实现上**以 CC `UserPromptSubmit` hook fire 为准**（CC 不区分 prompt 来源）—— `/loop` / `ScheduleWakeup` / `CronCreate` / `RemoteTrigger` / `claude -p` / Task/subagent 完成（bug #16952 假 fire）等自动场景也会触发锁，一视同仁
-- Monitor 事件注入（群消息 push 路径）**不走** `UserPromptSubmit`，不会自锁
+- **polling 模式**（lark 默认）：忙碌期间的群消息被暂存，不是丢了；主会话响应完（Stop）后下一 tick 补 emit。补发的 NEW_MSG 可能是已经回过的 → 按 §最高优先级规则 2 的「NEW_MSG 去重」skip。
+- **push 模式**（slack，或 lark `im.transport='push'`）：主会话忙时 poll.js **照样立刻 emit NEW_MSG**（CC 把 notification 排队，忙完按顺序送达），emit 后即记入 `poll.emitted`，**不会再推第二次** —— push 没有「下一 tick 重新 fetch」。所以收到的**每一条 NEW_MSG 都必须处理到底**（回群 + 推进 state），**绝不能以「下一 tick 会重发」为由跳过或丢弃**。
 
-**这不是 bug，是设计**：主会话是单线程，上述"自动任务"场景下主会话本就被占用，群消息 emit 过去也没法响应。锁只是把"主会话忙没理你"变成群里显式占位（从 30 条文案池随机一条，详见 `runtime/poll.js` `BUSY_PLACEHOLDERS`），体验更好不更差。
-
-**机制**（poll.js 层拦截，主会话无感知）：
-
-1. CC hook 注册在 `~/.claude/settings.json`（由 `/cc-bot:setup` Stage E step 8 幂等注入）：
-   - `UserPromptSubmit` → `node ${CLAUDE_PLUGIN_ROOT}/runtime/main-busy.js lock` 写 `.cc-bot/runtime/main-busy.lock`
-   - `Stop` → `node ${CLAUDE_PLUGIN_ROOT}/runtime/main-busy.js unlock` 删锁 + 删通知标志
-2. poll.js 每 tick 开头 `checkMainBusy()` 返回 `{ busy, degraded, lockTs }`：
-   - 锁存在 + 未过期 → **仍 fetch 但不 emit**（消息不进主会话事件队列）；按下方占位策略决定是否发占位
-   - 锁存在 + 过期（> 10min）→ 查 `hud-stdin.json` 心跳：
-	     - 心跳新鲜（< 5min）→ **孤儿锁**（Stop 漏 fire 或 unlock 失败），安全清锁 + 恢复 emit；写 `events.log` `BOT_WARN|main-busy-lock-expired-orphan`
-	     - 心跳陈旧/缺失（≥ 5min 但 < 15min）→ **降级模式**（主会话极可能卡在 `AskUserQuestion` 等阻塞交互）：锁不删、不 emit、保持 busy（`degraded=true`）；写 `events.log` `BOT_ERROR|main-busy-lock-expired-degraded`。Stop 触发后正常解锁恢复
-	     - 心跳停更 ≥ 15min（或缺失 + lock 逾期 ≥ 15min）→ **dead 自愈**（主会话进程真死，issue #20）：force-clear 锁恢复 emit；写 `events.log` `BOT_WARN|main-busy-lock-expired-dead-cleared`。AskUserQuestion 阻塞时 statusline 仍更新，不会误命中此分支
-   - 锁不存在 → 正常 emit NEW_MSG
-
-   **占位策略**（v0.1.19+，分层语义，issue #6 #7 一并解）：
-   - `profile.im.busy_placeholder === false` → 全关 opt-out（普通态 + 降级态都不发）
-   - **普通忙碌**：`per-lock dedup` — 同一 lock acquisition（同 `lockTs`）至多发 1 条；外加 5min 全局节流兜底，防 hook 高频 lock churn（多 turn 密集时 issue #6 的场景）击穿 per-lock dedup
-   - **降级模式**：5min 周期心跳续发，保留卡死场景的"还活着"信号（v0.1.15 设计，issue #1）
-3. 主会话响应完（Stop）→ 锁删除 → 下一 tick（≤ 1 个 polling 间隔，默认 60s）恢复正常 fetch，积压消息通过 `poll.emitted` 去重机制补 emit，不会丢
-
-**为何 hook 走 `~/.claude/settings.json` 而不是 plugin `hooks.json`**：CC bug #10225 — plugin 声明的 `UserPromptSubmit` hook 完全不 fire。`main-busy.js` 自带"非 cc-bot 项目 silent skip"（检查 `.cc-bot/` 存在），全局注册对其他项目无副作用。
-
-**主会话做什么**：什么都不用做。本机制完全由 poll.js + hook 脚本自主运转，不改 agents.json、不改 §消息调度 主流程。主会话只需知道：群消息静默不是丢了，是主窗口占用期间被主动延迟，Stop 后会补 emit。
-
-**关键不变式**：
-- 锁期间 poll.js **不 append poll.emitted**（v0.1.6+），改写 `poll.busy-held`（v0.1.20+）；解锁后下一 tick 从 `poll.busy-held` 重 emit，绕过 `<= lastTime` 过滤防主会话越过 state 时静默丢（issue #9）
-- `main-busy-notified.flag` 是**全局占位发送时间戳**（v0.1.16+），与 lock 生命周期解耦；`unlock` 不再删它（删了会导致下一次新 lock 立刻又发占位 → issue #6 多 turn 刷屏）。per-lock 去重独立用 `lockTs` 进程内变量
-- `state.last_processed_time` 只由主会话推进；poll.js 不动它（推进纪律见 §最高优先级规则 2）
-- `poll.busy-held` 释放 emit 时若 `ct <= lastTime`，poll.js 写 `BOT_WARN|busy-held-late-release`，表示主会话可能已通过 fetch-before-reply 处理过；重复 emit 由主会话端 dedup（见 §最高优先级规则 2 "NEW_MSG 去重"）
-
-**测试 caveat**：`!` 前缀 bash 命令 UserPromptSubmit / Stop 毫秒级 fire，跨不了 poll tick（默认 60s），会漏测。测本机制用真实 Claude prompt（≥ 1 个 tick 的输出）。
+锁 / 孤儿锁 / 降级模式 / dead 自愈的判定、占位策略、关键不变式、hook 注册位置、测试 caveat：见 `references/main-busy.md`。
 
 ### Claude 额度预警（v0.1.47+）
 
@@ -689,6 +543,19 @@ Bot 长跑时，主上下文每省一点，长期累积明显。**即便还在 <
 - 避开四类长病：**修改流水账** / **主动解释 why** / **汇报内部动作** / **客套和复述** —— 群成员都不想看
 - 代码 / log / 长输出走截图或独立 code block，不混叙述
 - 图片：`lark-cli im +messages-send --as bot --chat-id <群ID> --image <相对路径>`
+
+### 回群脱敏
+
+回群内容里**不出现**：token / secret / 密码；飞书、Slack 的原始 ID（`cli_` / `ou_` / `om_` 等，mention 语法里用的 open_id 除外）；`profile.privacy.blocklist` 里的真名。
+
+- `slack-send.js send-text` 和 worker 的卡片 / 文本发群路径会自动过 `runtime/redact.js`；**主会话用 `lark-cli` 直接发的消息不经代码脱敏**，只靠本条规则。
+- 要把命令输出 / 日志 / 配置内容原样转进群时，先过一遍 scrub 再发（stdout 即脱敏后的文本）：
+
+  ```bash
+  <产生输出的命令> | node ${CLAUDE_PLUGIN_ROOT}/runtime/redact.js scrub --project <项目根> --stdin
+  ```
+
+- 普通对话式回复不用额外调用。
 
 ### 情绪价值（与简洁并不冲突）
 
@@ -878,10 +745,6 @@ HUD 数据由 **cc-bot 自己的 statusline shim**（`runtime/statusline.js`，s
 
 按 §工程性改动不发群，工程提示只在主会话显示，不进群。
 
-### cc-hud 与 statusline 的关系
-
-cc-hud 是独立 statusline **渲染器**（stdin JSON → stdout，不写文件）。cc-bot 的 shim 包一层：先落盘 stdin JSON 给 bot 用，再透传给 cc-hud 渲染状态栏。互不冲突可共存，装不装 cc-hud 不影响 bot HUD 群消息功能（只影响状态栏美观）。
-
 ### HUD 可用时的群消息格式
 
 群里发"状态"或"HUD"（或英文 `hud` / `status`）触发。读 `hud-stdin.json`，**按 `profile.im.locale` 选语言模板**（缺省 `lark`=`zh-CN` / `slack`=`en-US`，与 §开关通知 一致）。
@@ -905,8 +768,6 @@ Context: ██░░░░░░░░ 13%  (130K / 1M)
 5h limit: ██░░░░░░░░ 18% (3.2h left)
 7d limit: ░░░░░░░░░░ 2%  (6.9d left)
 ```
-
-HUD 不可用时（§HUD 不可用时的处理）：`zh-CN` → "HUD 数据暂不可用"；`en-US` → "HUD data is not available"。
 
 ### 字段来源
 
@@ -935,23 +796,6 @@ HUD 不可用时（§HUD 不可用时的处理）：`zh-CN` → "HUD 数据暂�
 
 ### Monitor 异常重启
 
-Monitor persistent task 意外退出（群消息长时间无 NEW_MSG 推送、用户问"群里有消息吗"时发现 bot 不响应），按以下步骤重开：
-
-1. **取 task_id**：先 Read `.cc-bot/runtime/state.json.monitor_task_id`；有值 → 直接 `TaskGet(task_id)`；无值 / 值已失效 → `TaskList` 找描述含 `poll.js` 的 persistent task 作为兜底
-2. **按状态分支**：
-   - `failed` / `completed` → 走下一步重启
-   - `running` 但 poll.js 内部卡死 → `TaskStop(task_id)` 再走下一步
-   - `running` 正常 + tick 刚发过消息 → Monitor 没问题，按顺序排查：① `lark-cli auth list` 看 token 是否过期；② Read `profile.active.json` 看 `im.chat_id` / `im.bot_app_id` 字段是否被误改
-3. **重新启动**（命令与 `/cc-bot:start` 完全一致）：
-   ```
-   Monitor(
-     command: node ${CLAUDE_PLUGIN_ROOT}/runtime/poll.js --project <profile.project.root>,
-     description: cc-bot poll.js（飞书群轮询）,
-     persistent: true,
-     timeout_ms: 3600000
-   )
-   ```
-4. **回写 task_id**：Monitor 返回新 task_id → Edit `state.json.monitor_task_id`
-5. **验证**：下一个 tick 周期（默认 60s）观察 stdout 是否有 `NEW_MSG` / `BOT_INFO` / `BOT_ERROR`；仍无输出则 `/cc-bot:stop` + 人工排查 lark-cli auth 或 profile 字段
+Monitor persistent task 意外退出（群消息长时间无 NEW_MSG 推送、用户问"群里有消息吗"时发现 bot 不响应）→ Read `references/troubleshooting.md`，按其中 5 步重开（取 task_id → 按状态分支 → 重新启动 Monitor → 回写 `monitor_task_id` → 验证）。
 
 **不要做的事**：不要 `kill` 所有 node 进程（会跨项目误杀）；不要删 `.cc-bot/runtime/poll.emitted`（会导致历史消息被当新消息重推）。

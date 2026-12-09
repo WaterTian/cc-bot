@@ -286,7 +286,7 @@ function register({ project, newTask }) {
 
   // 派单决定后立刻预热卡片（lark + streaming_card 开 才会真建卡，其它场景 no-op）
   // preheated=true 时主会话不需要再回群占位（卡已建好，hero "排队中..."）；
-  // false 时主会话照常发占位文本——这是 SKILL.md L483-485 唯一需要看的字段。
+  // false 时主会话照常发占位文本——这是 SKILL.md §派单决策 step 5「回群占位」唯一需要看的字段。
   let preheated = false
   if (outcome.decision.action === 'dispatch') {
     preheated = !!preheatCard({ project, newTask })

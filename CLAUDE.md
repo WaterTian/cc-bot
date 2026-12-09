@@ -21,9 +21,9 @@ cc-bot/
 │   ├── atomic-write.js          # v0.1.36+ 原子写 helper — `.tmp-uuid + fsync + rename + cleanup`；runtime/ 全部 JSON 状态文件写点（agents.json / state.json / busy-held / profile / cursors / tripwire 等十余处）统一走，防 crash/断电留半截
 │   ├── streaming-card.js        # v0.1.22+ Feishu CardKit v2 流式卡片 driver — worker 调 `report` 统一入口，CLI 内部按 profile + 内容长度自动选 卡片 / 文本 / 降级，自动 redact 自动脱敏；v0.1.36+ state.lastContentHash sha1 dedup 跳过同 content 重复 PUT（todo-bridge 高频同 diff 不再刷屏 + 省 CardKit quota）
 │   ├── streaming-card-policy.js # v0.1.35+ 单一事实源 — `canUseStreamingCard(profile)` 被 streaming-card / dispatch / todo-bridge 共用，去除 3 处 inline `im.type+enabled` 判断漂移
-│   ├── permission.js            # v0.1.23+ 角色 + intent level 判定（admin_open_ids 白名单 + intent_permissions 表 + 高危名字防御），SKILL §权限矩阵 代码化
+│   ├── permission.js            # v0.1.23+ 角色 + intent level 判定（admin_open_ids 白名单 + intent_permissions 表 + 高危名字防御），SKILL §角色与权限 代码化
 │   ├── intent.js                # v0.1.23+ intent 解析 — 占位符替换（<project.root> 等）+ 动态可用清单 + doc_progress 文件存在校验
-│   ├── redact.js                # v0.1.24+ 文本脱敏 — slack token / Bearer / JWT / app_secret / 飞书 cli_/ou_/om_ ID / 邮箱 / 手机号 / profile.privacy.blocklist 真名；lark + slack 发群入口自动调
+│   ├── redact.js                # v0.1.24+ 文本脱敏 — slack token / Bearer / JWT / app_secret / 飞书 cli_/ou_/om_/oc_/on_ ID / 邮箱 / 手机号 / profile.privacy.blocklist 真名；lark + slack 发群入口自动调
 │   ├── ack-detect.js            # v0.1.24+ 短消息 ACK 语义判定（yes/continue/ok/thanks + 停止词否决）+ 建议回复
 │   ├── bot-switch-detect.js     # issue #18 群消息开关词表检测 + tripwire 闸门 — poll.js 标 envelope FLAGS，start/stop.md pre-flight 读 tripwire 拒执行（三层防御之一）
 │   ├── quota-alert.js           # v0.1.47+ Claude 5h 额度预警 — poll.js 每 tick 读 hud-stdin.json 的 rate_limits.five_hour，跨 85/95/耗尽 三档发群（resets_at 当窗口键去重，窗口滚动自动清零 + 补发「已恢复」）；耗尽期走 busy-held hold 群消息，恢复后补推。判定放 poll.js 是因为它是独立进程不吃额度，耗尽时唯一还能开口
@@ -37,7 +37,8 @@ cc-bot/
 │   └── check-image-size.js      # 图片维度门禁（v0.1.11+ 防 Claude API 2000px dimension_limit 阻塞）
 ├── skills/
 │   └── lark-bot/
-│       └── SKILL.md             # bot 行为规范（命名遗留，实际服务 lark + slack 两端）
+│       ├── SKILL.md             # bot 行为规范（命名遗留，实际服务 lark + slack 两端）；只留主会话运行时要用的规则
+│       └── references/          # 按需 Read 的参考（architecture / main-busy / runtime-files / troubleshooting），SKILL.md 顶部有索引
 ├── agents/                      # 插件自带 subagent（agents/ 目录自动发现，注册为 cc-bot:<name>）
 │   └── worker.md                # cc-bot:worker — 消息调度派单的群任务执行 agent（v0.1.13+，固化发群/回报/脱敏/local-first/证据驱动）
 ├── commands/                    # slash 命令（由 plugin.json 注册）
@@ -53,6 +54,7 @@ cc-bot/
 ├── .claude/
 │   ├── settings.json            # 开发本仓库用的 permission / MCP 开关（进库）
 │   └── settings.local.json      # 本机覆盖，含绝对路径（gitignore）
+├── test/                        # node:test 回归测试（redact / permission / bot-switch-detect），`npm test` 跑；不进 npm 包
 ├── scripts/
 │   ├── release.js               # 一键发版（bump 版本 / CHANGELOG / commit / tag / push / gh release / --npm）
 │   ├── pre-commit-scan.sh       # 提交隐私扫描（真实飞书 ID / 黑名单真名 / secret）；core.hooksPath=scripts/hooks 启用
@@ -67,9 +69,9 @@ cc-bot/
 ## 架构要点
 
 - **IMAdapter 抽象**：`adapters/base.js` 定义接口（`listRecentMessages` / `sendText` / `sendImage` / `downloadResource` / `getUser` / `addReaction`，以及 push 模式扩展的 `startListening` / `stopListening`）。已有实现：`adapters/lark.js`（polling）+ `adapters/slack.js`（push，v0.1.12+）。扩展新 IM 时新增 adapter 文件 + `adapters/factory.js` 的分支 + profile `im.type` 即可（poll.js 与 permission-bridge 都经 factory 实例化）。
-- **两种工作模式**：`IM_MODE = 'polling'`（lark 默认：HTTP 60s tick 拉 `listRecentMessages`，mainBusy 时不 emit 等下 tick 重 fetch）/ `'push'`（slack：Socket Mode WebSocket 推送；lark v0.1.49+ `im.transport='push'` opt-in：`lark-cli event consume` 事件长连接，不计飞书配额，外加 `push_reconcile_interval_ms` 5min 校对轮询兜底静默断流，长连接不可用自动回落 polling）。push 模式 mainBusy 时**仍必须 emit**，错过永久丢失，与 polling 是根本不同原则。详见 memory `feedback_push_mode_mainbusy`。⚠ 一个 bot app 全局只能一条事件总线，多机共用同一 app 时只能一台开 push。
-- **IM 无关定位**：cc-bot 是 IM 无关的 Claude Code 群 bot 插件，目前已实现 lark + slack；见 memory `feedback_im_agnostic_design`。
-- **i18n**：`profile.im.locale` 缺省按 IM 类型决（lark=zh-CN / slack=en-US），覆盖 BUSY 占位 / 上下线通知 / HUD 行；详见 memory `feedback_im_i18n_default`。
+- **两种工作模式**：`IM_MODE = 'polling'`（lark 默认：HTTP 60s tick 拉 `listRecentMessages`，mainBusy 时不 emit 等下 tick 重 fetch）/ `'push'`（slack：Socket Mode WebSocket 推送；lark v0.1.49+ `im.transport='push'` opt-in：`lark-cli event consume` 事件长连接，不计飞书配额，外加 `push_reconcile_interval_ms` 5min 校对轮询兜底静默断流，长连接不可用自动回落 polling）。push 模式 mainBusy 时**仍必须 emit**，错过永久丢失，与 polling 是根本不同原则。⚠ 一个 bot app 全局只能一条事件总线，多机共用同一 app 时只能一台开 push。
+- **IM 无关定位**：cc-bot 是 IM 无关的 Claude Code 群 bot 插件，目前已实现 lark + slack。
+- **i18n**：`profile.im.locale` 缺省按 IM 类型决（lark=zh-CN / slack=en-US），覆盖 BUSY 占位 / 上下线通知 / HUD 行。
 - **每项目独立 `.cc-bot/`**：使用 cc-bot 的项目在自己根目录下建 `.cc-bot/profiles/` + `.cc-bot/runtime/`，profile 和运行时状态都跟项目走，多项目互不污染。一项目一 IM；一项目可多群（v0.1.51+ `im.chat_ids`，issue #24）：poll.js 逐群拉取、每群独立游标 `poll.cursors.json`（全局游标跨群会丢交叉到达的早消息）、NEW_MSG 末尾带 `CHAT=<群>` 主会话按它回群与 fetch，占位 / 假死告警发触发群、额度预警广播、上下线通知逐群；权限桥只走主群 `im.chat_id`。
 - **poll.js 无项目假设**：启动参数 `--project <abs-path>`，所有路径基于此。`${CLAUDE_PLUGIN_ROOT}` 由 Claude Code 在插件安装后注入。
 - **三层防御**（详见 SKILL §poll.js 三层防御）：PID lockfile / stdout EPIPE / state 未来值自愈。2026-04-20 polling 架构三坑对策，不可删。v0.1.11 试过补第四层（父进程死亡自杀 ppid 重读），cc-bot-test Win 实测发现 bash 中间层导致检测失效已撤回，跨平台反向追溯 CC PID 方案移 v0.1.13+ 候选。
@@ -103,8 +105,8 @@ cc-bot/
 - **禁止跨项目杀 lark-cli / node 全局进程**。清 poll.js 孤儿时必须按 `--project <root>` 精确匹配
 - **工具本身**的代码（SKILL.md / poll.js / adapter / commands / templates）改动不发群
 - profile 切换不发群通知（工程改动）
-- 真名脱敏规则见 memory `feedback_memory_privacy`
-- admin 永久授权见 memory `feedback_lark_bot_admin_auto_auth`
+- 真名脱敏：发群文本统一过 `runtime/redact.js`（profile `privacy.blocklist`）；进库内容过 `scripts/pre-commit-scan.sh`（`scripts/blocklist.txt`），见下节
+- admin 永久授权：`members.admin_open_ids` 白名单单一事实源，见 SKILL §角色与权限
 
 ## Git 提交隐私防护（开发本仓库必装）
 
@@ -124,7 +126,7 @@ cp scripts/blocklist.txt.example scripts/blocklist.txt
 # 编辑 scripts/blocklist.txt 一行一个真名
 ```
 
-扫描规则：飞书真实 ID (`cli_/ou_/oc_/om_/on_` + 14 位以上字母数字，全 x 占位放行，与 runtime/redact.js 对齐) + blocklist 子串 + `app_secret/api_key/bearer token` 正则。命中即 `exit 1`。确需绕过用 `git commit --no-verify`（谨慎）。
+扫描规则：飞书真实 ID (`cli_/ou_/oc_/om_/on_` + 14 位以上字母数字，要求左边界 + 尾段含数字以压误报，全 x 占位放行，与 runtime/redact.js 对齐) + blocklist 子串 + `app_secret/api_key/bearer token` 正则。命中即 `exit 1`。确需绕过用 `git commit --no-verify`（谨慎）。
 
 ## 发版流程（维护者）
 
@@ -143,7 +145,7 @@ node scripts/release.js 0.2.0              # 指定具体版本号
 
 **`--release` 隐含 `--push`**，需要 `gh` CLI 已装并登录。仅 push tag 不会自动出现在 GitHub releases 页面（v0.1.10 撞过此坑），用 `--release` 一把梭最稳。
 
-**一定要用 `node scripts/release.js` 直接调**，不要走 `npm run release`。原因：`npm run release patch --dry` 里 `--dry` 会被 npm 吞掉不传给脚本（见 memory `feedback_npm_run_flag_passthrough`），导致本来想 dry 预览的误跑成真实 release。若坚持走 npm，用 `npm run release -- patch --dry`（`--` 分隔符原样转发）。
+**一定要用 `node scripts/release.js` 直接调**，不要走 `npm run release`。原因：`npm run release patch --dry` 里 `--dry` 会被 npm 吞掉不传给脚本，导致本来想 dry 预览的误跑成真实 release。若坚持走 npm，用 `npm run release -- patch --dry`（`--` 分隔符原样转发）。
 
 preflight 校验：必须在 main 分支、工作区干净、目标 tag 不存在。
 
@@ -163,6 +165,6 @@ preflight 校验：必须在 main 分支、工作区干净、目标 tag 不存�
 
 主会话调度群消息（收发/意图/派单），短延迟敏感；重活由 worker（`effort: xhigh`）扛。建议项目 `.claude/settings.local.json` 设 `"effortLevel": "low"`。**不要用 env `CLAUDE_CODE_EFFORT_LEVEL`** — 全局生效，可能盖过 worker frontmatter。
 
-## 相关 memory
+## 关于 memory
 
-通用 memory 在 `~/.claude/projects/D--Projects-cc-bot/memory/`，自动加载。
+Claude Code 的 memory 是各开发机本地的，不随仓库走。规则以本文件和 SKILL.md 为准，文档里不要写「见 memory xxx」式引用。

@@ -576,7 +576,7 @@ function isAtOthers(mentions) {
 
 // ========== bot_switch 群消息检测（issue #18，三层防御之一）==========
 // 命中开关词表 → 写 tripwire（commands/stop.md + start.md pre-flight gate 读它拒绝执行）+ envelope 加 FLAGS。
-// LLM 看到 FLAGS=bot_switch_from_group 应直接回拒绝模板，不调 Skill(cc-bot:stop|start)（SKILL §开关 顶部硬约束）。
+// LLM 看到 FLAGS=bot_switch_from_group 应直接回拒绝模板，不调 Skill(cc-bot:stop|start)（SKILL §开关来源限制）。
 function emitNewMsg(m) {
   let flags = ''
   try {

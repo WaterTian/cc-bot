@@ -3,7 +3,7 @@ name: stop
 description: Stop cc-bot — stop Monitor, send offline notification to the IM chat
 ---
 
-Execute the **cc-bot shutdown flow** defined in the `lark-bot` skill (§关闭流程).
+Execute the **cc-bot shutdown flow**. This file is the single source of truth for the shutdown steps — the `lark-bot` skill's §关闭流程 only points here.
 
 Steps:
 
