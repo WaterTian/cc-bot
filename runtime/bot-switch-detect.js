@@ -57,7 +57,12 @@ function detect(content) {
     if (m) return { matched: true, by: 'pattern', keyword: m[0] }
   }
 
-  const bare = trimmed.replace(/[。！？!?,.\s]+$/u, '')
+  // 先剥首尾 @提及（「@_user_1 关闭」「@bot 关闭」「关闭 @bot」与单发「关闭」同判）；句中的 @ 不动。
+  // 只认「@ + 连续非空白」为一个提及（含 slack 的 <@U0XXX> 形态），带空格的显示名（@Claude Bot 关闭）剥不干净 → 不命中 bare。
+  const bare = trimmed
+    .replace(/^(?:<?@\S+\s+)+/u, '')
+    .replace(/(?:\s+<?@\S+)+$/u, '')
+    .replace(/[。！？!?,.\s]+$/u, '')
   if (SWITCH_BARE_TOKENS.has(bare)) {
     return { matched: true, by: 'bare', keyword: bare }
   }
