@@ -4,6 +4,21 @@ All notable changes to **cc-bot** are documented here. Format loosely follows [K
 
 Release history is authoritative at the git tag level — see [GitHub releases](https://github.com/WaterTian/cc-bot/releases). This file is human-readable summary, maintained by `node scripts/release.js`.
 
+## [0.1.53] - 2026-12-09
+
+- docs: 同步 README / template / doctor 对脱敏种类与无效权限级别的说明，注明 self-poll 跳过 fetch 核对
+- feat: 待确认状态机 confirm.js — admin-confirm 操作只认发起人本人的明确确认
+- chore: pre-commit 扫描规则 1 加左边界 + 尾段含数字，压误报
+- docs: SKILL.md 瘦身 67.7KB→54.9KB — 参考内容移 references/、修正与代码矛盾处、清失效引用
+- fix: bot-switch-detect 先剥首尾 @提及再判开关词 — 「@bot 关闭」不再绕过群消息开关闸门
+- fix: permission.js 配置写错时不再放行 — 管理员名单形状守卫 + 无效级别 fail-closed
+- fix: redact.js 补脱敏漏口 — oc_/on_ ID、JSON 形态密钥、更多 Slack token 前缀、blocklist 非数组容错
+- docs(setup): mention SintBot at the end of /cc-bot:setup
+- docs: SintBot is now under the PolyForm Shield license
+- docs: SintBot moved to the SintLab organization
+- docs: point to SintBot, the standalone-daemon sibling project
+- docs: upgrade steps per official CC docs — no /plugin update slash command; autoUpdate runs after first message, apply with /reload-plugins
+
 ## [0.1.52] - 2026-10-19
 
 - fix+docs: 文档审计修复 — setup 群列表命令、Slack SDK 全局目录解析、十余处与代码不符的说明 (v0.1.52)
