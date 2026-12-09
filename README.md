@@ -246,7 +246,7 @@ Main session ── Monitor(persistent) ── node poll.js ── lark: every 6
 | `runtime/atomic-write.js` | v0.1.36+ 原子写 helper（tmp + fsync + rename + cleanup）— 全 runtime 状态文件（`agents.json` / `stream-*.json` / `poll.busy-held` / profile / 等 8 处）crash-safe |
 | `runtime/permission.js` | 角色判定 + intent level 映射（`public` / `admin` / `admin-confirm` / `group-rejected`），含高危名字防御启发式 |
 | `runtime/intent.js` | intent 解析：占位符替换（`<project.root>` / `<paths.bot_temp_abs>` 等）+ 动态可用清单（doc_progress 文件存在校验）|
-| `runtime/redact.js` | 文本脱敏（slack token / Bearer / JWT / `app_secret=*` / 飞书 cli_/ou_/om_ ID / 邮箱 / 手机号 / blocklist 真名）—— lark + slack 发群入口强制调 |
+| `runtime/redact.js` | 文本脱敏（slack token / Bearer / JWT / `app_secret=*` / 飞书 cli_/ou_/om_/oc_/on_ ID / 邮箱 / 手机号 / blocklist 真名）—— lark + slack 发群入口强制调 |
 | `runtime/slack-send.js` | v0.1.12+ Slack Web API 跨平台 helper，规避 Win curl GBK 乱码 + token 暴露；自动 redact |
 | `runtime/ack-detect.js` | 短消息 ACK 语义判定（yes / continue / ok / thanks + 停止词否决）+ 推荐回复 |
 | `runtime/dispatch.js` | agents.json 调度生命周期（evaluate / register / complete / **sweep**）— tags 冲突 + slot + 同 user 串行全代码化。v0.1.33+ register 同步预热流式卡片（首帧 6-10s → 1-2s）；v0.1.35+ register 响应带 `preheated:bool` 让 SKILL.md 一行判要不要回群占位；v0.1.37+ `sweep` 子命令按 `profile.dispatch.max_turn_time_mins`（默认 0=不启用）回收超时 running + 释放 slot + agents.json `version` 字段 CAS 防 lost update |
@@ -418,7 +418,7 @@ After poll.js hands a group message to the main session it watches three **local
 |---|---|
 | Slack token (`xoxb-*` / `xapp-*`) | `<redacted:slack_xoxb>` / `<redacted:slack_xapp>` |
 | Bearer / JWT / `app_secret=*` / `api_key=*` | `<redacted:bearer>` / `<redacted:jwt>` / `<redacted:secret_kv>` |
-| 飞书 ID (`cli_*` / `ou_*` / `om_*`) | `<redacted:lark_app_id>` / `<redacted:lark_open_id>` / `<redacted:lark_msg_id>` |
+| 飞书 ID (`cli_*` / `ou_*` / `om_*` / `oc_*` / `on_*`) | `<redacted:lark_app_id>` / `<redacted:lark_open_id>` / `<redacted:lark_msg_id>` / `<redacted:lark_chat_id>` / `<redacted:lark_union_id>` |
 | 邮箱 / 中国手机号 | `<redacted:email>` / `<redacted:phone_cn>` |
 | `profile.privacy.blocklist` 自定义真名 | `<同事>`（可改 `blocklist_replace`）|
 

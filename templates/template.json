@@ -62,7 +62,7 @@
   },
 
   "privacy": {
-    "_comment": "v0.1.24+ 隐私脱敏。runtime/redact.js 在所有发群路径（streaming-card.js report 的 --content / --error-msg）自动执行，无需 worker 手动调用。内置过滤：slack xoxb-/xapp-/Bearer/JWT/app_secret=*/api_key=*、飞书 cli_/ou_/om_ ID、邮箱、中国大陆手机号。blocklist：本项目真名一行一个，自动替换为 blocklist_replace（缺省 '<同事>'）。新增条目改本文件 + reload，无需改代码。",
+    "_comment": "v0.1.24+ 隐私脱敏。runtime/redact.js 在所有发群路径（streaming-card.js report 的 --content / --error-msg）自动执行，无需 worker 手动调用。内置过滤：slack xoxb-/xapp-/Bearer/JWT/app_secret=*/api_key=*、飞书 cli_/ou_/om_/oc_/on_ ID、邮箱、中国大陆手机号。blocklist：本项目真名一行一个，自动替换为 blocklist_replace（缺省 '<同事>'）。新增条目改本文件 + reload，无需改代码。",
     "blocklist": [],
     "blocklist_replace": "<同事>"
   },

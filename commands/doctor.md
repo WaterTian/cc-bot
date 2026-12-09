@@ -39,7 +39,7 @@ Execute checks in parallel where possible. Collect results, then print one unifi
   - `project.root` is an existing directory — ✗ if path 不存在 / 仍是 `D:/Path/To/Project`
   - `paths.bot_temp_abs` / `bot_temp_rel` both present — ⚠ if missing
   - `members.admin_open_ids` non-empty array — ⚠ if `[]`（ admin 权限矩阵将全部回退到 member）
-- **`intent_permissions`（v0.1.23+，可选）**：若存在，校验每个 value ∈ `{'public','admin','admin-confirm','group-rejected'}` —— ✗ 命中无效值并报告对应 key + 列出有效值集合。同时若 key 不在 `profile.intents` 也不在 `permission.js BUILTIN_LEVELS` 中 → ⚠ "声明了未知 intent `<key>` 的权限"。
+- **`intent_permissions`（v0.1.23+，可选）**：若存在，校验每个 value ∈ `{'public','admin','admin-confirm','group-rejected'}` —— ✗ 命中无效值并报告对应 key + 列出有效值集合（运行时对无效值 fail-closed：`permission.js` 按 `admin` 级处理，普通成员会被拒；大小写 / 首尾空白会先归一，`Admin` 等同 `admin`）。同时若 key 不在 `profile.intents` 也不在 `permission.js BUILTIN_LEVELS` 中 → ⚠ "声明了未知 intent `<key>` 的权限"。
 - **`privacy.blocklist`（v0.1.24+，可选）**：若 `profile.privacy.blocklist` 存在，校验是数组且每项是非空 string —— ✗ 命中非法值。校验长度 ≥ 2（短真名易误吃），< 2 报 ⚠"<name>" 太短可能误吃常用词。
 - **`dispatch.max_turn_time_mins`（v0.1.37+，可选）**：若存在，校验是非负数（默认 `0`=不启用）。`> 0` 且 `< 5` 时报 ⚠「<N> min 偏激进，首次 pnpm i / 大仓 build 可能撞墙；建议 30+」；类型非数字 / 负值 → ✗。
 - **Profile 字段 migration（v0.1.28+）**：跑 `node ${CLAUDE_PLUGIN_ROOT}/runtime/profile-migrate.js check --project <root>`，若返回 `count > 0` → ⚠ 报「profile 缺 N 个新版字段：[paths...]，建议 /cc-bot:setup 自动 backfill」。本工具不修，doctor 是只读诊断；修法由 setup 跑 apply。

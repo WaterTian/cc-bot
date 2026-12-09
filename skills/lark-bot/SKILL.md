@@ -344,7 +344,7 @@ LLM 职责收窄到「判语义匹配哪个 key」；占位符替换 / hint 摘�
 
 ### 完整流程
 
-0. **fetch 核对**（见上，最高优先级 2）
+0. **fetch 核对**（见上，最高优先级 2；self-poll 模式由 `/cc-bot:poll-once` 驱动时跳过 —— `poll.js --once` 刚拉过并已去重）
 1. **解析**：从 `|` 分隔字符串提取字段
 2. **角色与权限**：不手工判角色。step 5 得到 intent key 之后、step 6 分派之前，调一次 `permission.js check`（命令与返回见 §角色与权限），按 `decision` 走：`allow` → 继续 step 6；`confirm-needed` → 按 §待确认 调 `confirm.js request` 并把返回的 `reply` 回群，本条先不执行；`reject` → 回 `reason`，不执行；`group-rejected` → 按 §开关来源限制 拒绝，不执行。后三种回群后直接到 step 8 推进 state
 3. **待确认检查**：state.json 的 `pending_confirm` 非空时，**先于 ACK 判定和意图识别**调 `confirm.js resolve`（见 §待确认），按返回的 `action` / `continue` 走。`pending_confirm` 只由 `confirm.js` 读写；`allow` 不经过它，直接执行
