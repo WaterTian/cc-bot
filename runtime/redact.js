@@ -16,17 +16,20 @@
 //   node runtime/redact.js detect --project <root> [--text <s> | --stdin]
 //
 // 脱敏规则（按命中顺序，从更具体到更宽泛）：
-//   1. Slack 各类 token：xox[bopca]-...
+//   1. Slack 各类 token：xox[abceoprs]-...（与 scripts/pre-commit-scan.sh 的前缀集合取并集）
 //   2. Slack app-level token：xapp-...
 //   3. Bearer 头：Bearer <jwt 或长 hex/base64>
 //   4. 显式 key=value 形态的 secret：app_secret / client_secret / api_key / token / password
+//      （key / value 带引号的 JSON 形态 "app_secret": "xxx" 同样命中）
 //   5. JWT 三段：eyJxxx.eyJxxx.xxx
 //   6. 飞书 14+ hex 应用 ID：cli_[a-f0-9]{14,}
 //   7. 飞书 open_id：ou_[a-z0-9]{20,}
 //   8. 飞书 message id：om_[a-z0-9]{20,}（运维场景可见但属于隐私）
-//   9. 邮箱
-//   10. 中国大陆手机号
-//   11. profile.privacy.blocklist 自定义真名
+//   9. 飞书 chat id：oc_[a-z0-9]{20,}
+//   10. 飞书 union id：on_[a-z0-9]{20,}
+//   11. 邮箱
+//   12. 中国大陆手机号
+//   13. profile.privacy.blocklist 自定义真名
 
 const fs = require('fs')
 const path = require('path')
@@ -35,16 +38,21 @@ const path = require('path')
 // 注意：所有正则用 g flag 全量替换，捕获组在替换函数内部用
 const PATTERNS = [
   // tokens — 高敏感
-  ['slack_xoxb', /xox[bopca]-[A-Za-z0-9-]{6,}/g],
+  ['slack_xoxb', /xox[abceoprs]-[A-Za-z0-9-]{6,}/g],
   ['slack_xapp', /xapp-\d+-[A-Za-z0-9-]{6,}/g],
   ['bearer',    /Bearer\s+[A-Za-z0-9._\-]{16,}/gi],
   ['jwt',       /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g],
-  ['secret_kv', /(app_secret|client_secret|api_key|access_token|refresh_token|password|secret)\s*[=:]\s*['"]?([A-Za-z0-9_\-\.]{12,})['"]?/gi],
+  // key 前后的引号可选：兼容 JSON / dict 形态 "app_secret": "xxx"，整段（含两侧引号）替成 key=<redacted>
+  ['secret_kv', /['"]?(app_secret|client_secret|api_key|access_token|refresh_token|password|secret)['"]?\s*[=:]\s*['"]?([A-Za-z0-9_\-\.]{12,})['"]?/gi],
 
   // 飞书 ID — 中敏感
   ['lark_app_id', /cli_[a-f0-9]{14,}/g],
   ['lark_open_id', /ou_[a-zA-Z0-9]{20,}/g],
   ['lark_msg_id', /om_[a-zA-Z0-9]{20,}/g],
+  // oc_/on_ 是 v0.1.52 之后新增：带左边界 + 尾段至少一位数字，只命中 ID 形态，
+  // 不碰 session_xxx / doc_xxx / on_ 开头的 camelCase 标识符这类原本原样通过的文本
+  ['lark_chat_id', /(?<![A-Za-z0-9])oc_(?=[a-zA-Z0-9]*\d)[a-zA-Z0-9]{20,}/g],
+  ['lark_union_id', /(?<![A-Za-z0-9])on_(?=[a-zA-Z0-9]*\d)[a-zA-Z0-9]{20,}/g],
 
   // PII
   // 顶级域必须是字母：别把 `lodash@4.17.21` / `@slack/web-api@7.0.0` 这类 包名@版本 当邮箱吃掉
@@ -53,7 +61,9 @@ const PATTERNS = [
 ]
 
 function blocklistPatterns(profile) {
-  const list = (profile && profile.privacy && profile.privacy.blocklist) || []
+  // 容错：blocklist 配成非数组不能让发群链路抛错 — 非空字符串当单条，其余一律当空
+  const raw = profile && profile.privacy && profile.privacy.blocklist
+  const list = Array.isArray(raw) ? raw : (typeof raw === 'string' && raw ? [raw] : [])
   return list.filter(s => typeof s === 'string' && s.trim().length >= 2).map(name => {
     // 真名直接全词替换；不区分大小写在中文里无意义，但留 i flag 兼顾英文名
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -156,7 +166,7 @@ function usage() {
     'scrub  → stdout: 脱敏后文本（适合 pipe）',
     'detect → stdout: {"hits":[{"kind","sample","count"}],"cleanText":"..."}',
     '',
-    '内置 kinds: slack_xoxb / slack_xapp / bearer / jwt / secret_kv / lark_app_id / lark_open_id / lark_msg_id / email / phone_cn / real_name',
+    '内置 kinds: slack_xoxb / slack_xapp / bearer / jwt / secret_kv / lark_app_id / lark_open_id / lark_msg_id / lark_chat_id / lark_union_id / email / phone_cn / real_name',
     'real_name 来源：profile.privacy.blocklist 数组，替换为 profile.privacy.blocklist_replace（缺省 "<同事>"）',
   ].join('\n')
 }

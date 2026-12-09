@@ -19,6 +19,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "test": "node --test",
     "release": "node scripts/release.js"
   },
   "keywords": [
