@@ -12,7 +12,7 @@
 #   git commit --no-verify ...
 #
 # 规则:
-#   1. 飞书真实 ID 形态（cli_ / ou_ / oc_ / om_ 后接 ≥14 位 hex）— 占位符 cli_xxxxxxxxxxxx 等不拦
+#   1. 飞书真实 ID 形态（cli_ / ou_ / oc_ / om_ / on_ 后接 ≥14 位字母数字，有左边界且尾段含数字）— 占位符 cli_xxxxxxxxxxxx 等不拦
 #   2. scripts/blocklist.txt 列出的真名 —— 一行一个，# 开头为注释（blocklist.txt 本身 gitignore，不进库）
 #   3. app_secret / api_key / bearer token 等常见 secret 字符串
 #   4. Slack token（xoxb- / xapp- / xoxp- / xoxa- 等），见 https://api.slack.com/authentication/token-types
@@ -30,9 +30,13 @@ ADDED=$(echo "$DIFF" | grep -E '^\+[^+]' || true)
 FAIL=0
 
 # 规则 1: 飞书真实 ID
-# 与 runtime/redact.js 对齐：真实 ID 不只是小写 hex（om_x1... / on_ union id / 大写），占位符（全 x）放行
-LARK_ID_HITS=$(echo "$ADDED" | grep -oE '(cli|ou|oc|om|on)_[0-9A-Za-z]{14,}' || true)
-LARK_ID_REAL=$(echo "$LARK_ID_HITS" | grep -vE '_[xX]{14,}$' || true)
+# 与 runtime/redact.js 对齐：真实 ID 不只是小写 hex（om_x1... / on_ union id / 大写），占位符（全 x）放行。
+# 只认「ID 形态」以压误报（LC_ALL=C 按字节匹配，不受文件编码影响）：
+#   - 左边界：前一个字符不是字母数字 —— session_xxx / function_xxx 这类以 on_ / oc_ 结尾的词不算。
+#     先把 \n \t \r 转义和 %XX URL 编码换成空格，真 ID 紧贴在它们后面也照样拦
+#   - 尾段至少含一位数字 —— 真实 ID 是 hex / 混合串；on_camelCaseName、ou_yyyy… 这类纯字母不算
+LARK_ID_HITS=$(echo "$ADDED" | LC_ALL=C sed -E 's/\\[ntr]|%[0-9A-Fa-f]{2}/ /g' | LC_ALL=C grep -oE '(^|[^0-9A-Za-z])(cli|ou|oc|om|on)_[0-9A-Za-z]{14,}' | LC_ALL=C grep -oE '(cli|ou|oc|om|on)_[0-9A-Za-z]{14,}$' || true)
+LARK_ID_REAL=$(echo "$LARK_ID_HITS" | LC_ALL=C grep -E '_[0-9A-Za-z]*[0-9]' | LC_ALL=C grep -vE '_[xX]{14,}$' || true)
 if [ -n "$LARK_ID_REAL" ]; then
   echo "❌ pre-commit 阻止：检测到疑似真实飞书 ID"
   echo "$LARK_ID_REAL" | sort -u | head -5 | sed 's/^/     /'
