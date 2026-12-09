@@ -22,6 +22,7 @@ cc-bot/
 │   ├── streaming-card.js        # v0.1.22+ Feishu CardKit v2 流式卡片 driver — worker 调 `report` 统一入口，CLI 内部按 profile + 内容长度自动选 卡片 / 文本 / 降级，自动 redact 自动脱敏；v0.1.36+ state.lastContentHash sha1 dedup 跳过同 content 重复 PUT（todo-bridge 高频同 diff 不再刷屏 + 省 CardKit quota）
 │   ├── streaming-card-policy.js # v0.1.35+ 单一事实源 — `canUseStreamingCard(profile)` 被 streaming-card / dispatch / todo-bridge 共用，去除 3 处 inline `im.type+enabled` 判断漂移
 │   ├── permission.js            # v0.1.23+ 角色 + intent level 判定（admin_open_ids 白名单 + intent_permissions 表 + 高危名字防御），SKILL §角色与权限 代码化
+│   ├── confirm.js               # 待确认状态机 — admin-confirm 级意图「先挂起、等发起人本人确认」：request 写 / resolve 判（只认发起人 + 明确确认词 + 晚于确认提示的消息，15min 过期，确认时复核权限，先清空再放行）；state.json.pending_confirm 只经它读写，SKILL §待确认 代码化
 │   ├── intent.js                # v0.1.23+ intent 解析 — 占位符替换（<project.root> 等）+ 动态可用清单 + doc_progress 文件存在校验
 │   ├── redact.js                # v0.1.24+ 文本脱敏 — slack token / Bearer / JWT / app_secret / 飞书 cli_/ou_/om_/oc_/on_ ID / 邮箱 / 手机号 / profile.privacy.blocklist 真名；lark + slack 发群入口自动调
 │   ├── ack-detect.js            # v0.1.24+ 短消息 ACK 语义判定（yes/continue/ok/thanks + 停止词否决）+ 建议回复
@@ -54,7 +55,7 @@ cc-bot/
 ├── .claude/
 │   ├── settings.json            # 开发本仓库用的 permission / MCP 开关（进库）
 │   └── settings.local.json      # 本机覆盖，含绝对路径（gitignore）
-├── test/                        # node:test 回归测试（redact / permission / bot-switch-detect），`npm test` 跑；不进 npm 包
+├── test/                        # node:test 回归测试（redact / permission / bot-switch-detect / confirm），`npm test` 跑；不进 npm 包
 ├── scripts/
 │   ├── release.js               # 一键发版（bump 版本 / CHANGELOG / commit / tag / push / gh release / --npm）
 │   ├── pre-commit-scan.sh       # 提交隐私扫描（真实飞书 ID / 黑名单真名 / secret）；core.hooksPath=scripts/hooks 启用

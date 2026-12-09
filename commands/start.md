@@ -56,7 +56,7 @@ node ${CLAUDE_PLUGIN_ROOT}/runtime/bot-switch-detect.js gate --project <project.
    为何不直接覆盖：profile 是用户已确认的运行时配置，setup 主动改过的情况下 silent override 会让用户摸不着头脑。**警告 + 用户自决**最稳。
 
 2. **并行发起以下 5 个操作（同一响应的多 tool call）：**
-   - Edit `.cc-bot/runtime/state.json`: `paused=false, monitor_task_id=null`
+   - Edit `.cc-bot/runtime/state.json`: `paused=false, monitor_task_id=null, pending_confirm=null`（上一轮挂起的待确认不跨重启）
    - Bash: `mkdir -p <paths.bot_temp_abs>`（幂等）
    - Read `.cc-bot/runtime/hud-stdin.json`（若存在 → 取首行 CC 版本 + 拼"模型 / 上下文"两行；不存在 → 首行省略 cc 版本段 + 只发标题 + 结尾句）
    - **启动消息回路 — 按 `profile.polling_mode` 分流**（缺省/缺字段 = `monitor`）：

@@ -173,7 +173,7 @@ Context · {bar} X%
 
 ## 运行时文件
 
-主会话运行时**直接写**的只有 `.cc-bot/runtime/state.json`（`paused` / `last_processed_time` / `pending_confirm` / `monitor_task_id`）；`hud-stdin.json` / `events.log` 只读。`agents.json` 只经 `dispatch.js` 改；`poll.emitted` **绝不手动清空**；`group-bot-switch.tripwire` 只在拒绝群消息开关后删（见 §群消息开关拒绝示例）。其余文件由 poll.js / hook 脚本自己维护。
+主会话运行时**直接写**的只有 `.cc-bot/runtime/state.json`（`paused` / `last_processed_time` / `monitor_task_id`；其中 `pending_confirm` 只经 `confirm.js` 改）；`hud-stdin.json` / `events.log` 只读。`agents.json` 只经 `dispatch.js` 改；`poll.emitted` **绝不手动清空**；`group-bot-switch.tripwire` 只在拒绝群消息开关后删（见 §群消息开关拒绝示例）。其余文件由 poll.js / hook 脚本自己维护。
 
 全部文件的用途表：见 `references/runtime-files.md`。
 
@@ -192,7 +192,7 @@ node ${CLAUDE_PLUGIN_ROOT}/runtime/permission.js check \
 ```
 
 - `allow` → 直接派工
-- `confirm-needed` → 写 `pending_confirm`（15min 超时），回群让用户答 `Y/确认`
+- `confirm-needed` → 调 `confirm.js request` 挂起并回群要求确认（见 §待确认）
 - `reject` → 回 `reason`（如"该操作需管理员授权"）
 - `group-rejected` → bot 开关等敏感指令一律拒（详见 §开关来源限制）
 
@@ -211,6 +211,34 @@ intent → level 映射规则（代码内置 + profile 可覆盖）：
 ```
 
 未在 `intent_permissions` 声明的项目 intent，默认按 **intent 名启发式**判定：名字匹配 `deploy*` / `publish*` / `release*` / `push_to_*` / `drop_*` / `delete_*` / `remove_*` / `reset_*` / `restart_*` / `kill_*` / `purge_*` / `prod*` / `*-deploy` / `*-prod` 等高危词 → 默认 `admin`（安全兜底，防 legacy profile 把部署类意图意外公开）；其他 → 默认 `public`。想放开高危名字给非 admin 调，显式声明 `intent_permissions.<key>: 'public'`。
+
+### 待确认（pending_confirm）
+
+`permission.js` 返回 `confirm-needed` 时，破坏性操作先挂起，等**发起人本人**确认。判定全在 `runtime/confirm.js`，主会话只调两个子命令、按返回走，**不手写 `state.json` 的 `pending_confirm`**。
+
+**挂起**（得到 `confirm-needed` 时）：
+
+```bash
+node ${CLAUDE_PLUGIN_ROOT}/runtime/confirm.js request --project <项目根> \
+  --sender <ou_xxx> --intent <key> --msg-id <om_xxx> --msg-time <NEW_MSG 第 5 段> \
+  --summary "<一句话说明要做什么>" [--chat <NEW_MSG 的 CHAT>]
+# → {"action":"requested","reply":"<确认提示>",...}  把 reply 回到群里，本条不执行
+# → {"action":"refused",...}                         权限已不是 confirm-needed，重新按 permission.js 的结果处理
+```
+
+**应答**（`state.json` 的 `pending_confirm` 非空时，每条 NEW_MSG 先调一次；为 `null` 直接跳过）：
+
+```bash
+node ${CLAUDE_PLUGIN_ROOT}/runtime/confirm.js resolve --project <项目根> \
+  --sender <ou_xxx> --text "<消息内容>" --msg-id <om_xxx> --msg-time <NEW_MSG 第 5 段> [--chat <CHAT>]
+# → {"action":"...","continue":true|false,"reply":"..."|null,"note":"..."|null,"pending":{...}|null}
+```
+
+- `action: "execute"` → 发起人已确认：按 `pending.intent` 执行（走分派决策），结果回复到这条确认消息。待确认已被清掉、权限已复核，**不再调 permission.js、不再挂起**
+- 其余 `continue: false` → `reply` 非空就回群，然后推进 state，本条结束
+- `continue: true` → 这条消息照常往下走；`note` 非空时把它带进这条消息的回复里
+
+规则都在代码里，主会话不用判断：只认发起人本人；只认明确的 `Y` / `确认`（`好的` / `ok` 不算）；早于确认提示的消息不算；发起人发了别的内容即取消；15 分钟过期；确认时复核权限。
 
 ## 意图路由
 
@@ -318,11 +346,8 @@ LLM 职责收窄到「判语义匹配哪个 key」；占位符替换 / hint 摘�
 
 0. **fetch 核对**（见上，最高优先级 2）
 1. **解析**：从 `|` 分隔字符串提取字段
-2. **角色与权限**：不手工判角色。step 5 得到 intent key 之后、step 6 分派之前，调一次 `permission.js check`（命令与返回见 §角色与权限），按 `decision` 走：`allow` → 继续 step 6；`confirm-needed` → 写 `pending_confirm`（15 min 超时），回群让用户答 `Y/确认`，本条先不执行；`reject` → 回 `reason`，不执行；`group-rejected` → 按 §开关来源限制 拒绝，不执行。后三种回群后直接到 step 8 推进 state
-3. **待确认检查**：读 state.json 的 `pending_confirm`（未超时）：
-   - "Y"/"y"/"是"/"确认" → 执行
-   - 其他 → 取消
-   - `pending_confirm` 只由 step 2 的 `confirm-needed` 写入；`allow` 不经过它，直接执行
+2. **角色与权限**：不手工判角色。step 5 得到 intent key 之后、step 6 分派之前，调一次 `permission.js check`（命令与返回见 §角色与权限），按 `decision` 走：`allow` → 继续 step 6；`confirm-needed` → 按 §待确认 调 `confirm.js request` 并把返回的 `reply` 回群，本条先不执行；`reject` → 回 `reason`，不执行；`group-rejected` → 按 §开关来源限制 拒绝，不执行。后三种回群后直接到 step 8 推进 state
+3. **待确认检查**：state.json 的 `pending_confirm` 非空时，**先于 ACK 判定和意图识别**调 `confirm.js resolve`（见 §待确认），按返回的 `action` / `continue` 走。`pending_confirm` 只由 `confirm.js` 读写；`allow` 不经过它，直接执行
 4. **图片预处理**（content 含 `[Image: img_xxx]`）：逐个下载 + Read
 5. **意图识别**：通用意图按 §意图路由，项目特定查 profile.intents
 6. **分派决策**（见 §消息调度）：inline 自己回 / 派 subagent `run_in_background=true` / 入队。inline 继续走 step 7；subagent 和入队走 §派单决策 的 step 4（`queue` 分支）/ step 5（派单动作），本流程到此结束（state 推进在那边单独处理）
@@ -360,6 +385,8 @@ node ${CLAUDE_PLUGIN_ROOT}/runtime/ack-detect.js detect --text "<消息内容>"
 `isAck:true` 时：① 立刻推进 `state.json.last_processed_time`；② 回 `suggestedReply`（≤15 字，`thanks` 类返 null 不回避免回复风暴）；③ 马上接着干上一轮的下一步。
 
 **Why**：ACK = 绿灯不是红灯。多批次任务里每一次 ACK 都是下一批启动信号；沉默会被严重不满（2026-04-20 实战复盘：负责人回「可以，继续」被误当成"无需处理"，18 min 后遭严厉批评）。
+
+`pending_confirm` 非空时先走 §待确认；它返回 `continue: true` 才轮到这里（`Y` / `是` 同时是 ACK 词，以待确认为准）。
 
 `isAck:false` 时按 §完整流程 走常规意图识别。停止词（"不"/"取消"/"等等"/"no"）即便短也不算 ACK，CLI 内部已处理。
 
